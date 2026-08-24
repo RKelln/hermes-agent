@@ -14,6 +14,8 @@ import pytest
 from cron.scheduler import (
     SILENT_MARKER,
     _build_job_prompt,
+    _build_run_stats_section,
+    _estimate_run_cost,
     _deliver_result,
     _merge_mcp_into_per_job_toolsets,
     _run_cron_cleanup_with_timeout,
@@ -2611,3 +2613,122 @@ class TestBuildJobPromptExtraPrompt:
         job = {"prompt": "original"}
         _build_job_prompt(job, extra_prompt="transient context")
         assert job["prompt"] == "original"
+
+
+class TestEstimateRunCost:
+    """Cron reads upstream's cost estimator instead of owning a rate table.
+
+    The estimate delegates to agent/usage_pricing.py (official-docs snapshot →
+    endpoint /models → models.dev) and prefers the agent's own per-call total, so
+    a vendor rename or price cut lands here by reading upstream's data, not by a
+    second copy in cron. The DeepSeek rows below are upstream's snapshot rates.
+    """
+
+    def _agent(self, **overrides):
+        fields = dict(model="deepseek-flash", provider="deepseek",
+                      base_url="https://api.deepseek.com",
+                      session_estimated_cost_usd=0.0, session_api_calls=3)
+        fields.update(overrides)
+        return SimpleNamespace(**fields)
+
+    def test_prefers_the_agents_own_total(self):
+        # session_estimated_cost_usd is the figure the live cost labels show, priced
+        # per API call and already inclusive of delegate child spend; re-pricing the
+        # token dict would be a second, weaker estimate of the same run.
+        agent = self._agent(session_estimated_cost_usd=0.0123)
+        assert _estimate_run_cost(agent, {"input_tokens": 1_000_000}) == pytest.approx(0.0123)
+
+    def test_falls_back_to_the_token_dict_at_upstream_rates(self):
+        # 1M fresh input at deepseek-flash's 0.15/M off-peak snapshot rate.
+        tokens = {"input_tokens": 1_000_000, "cache_read_tokens": 0, "output_tokens": 0}
+        assert _estimate_run_cost(self._agent(), tokens) == pytest.approx(0.15)
+
+    def test_fallback_prices_cache_reads_and_output(self):
+        tokens = {"input_tokens": 100_000, "cache_read_tokens": 900_000, "output_tokens": 50_000}
+        # 100k*0.15 + 900k*0.003 + 50k*0.60 = 0.015 + 0.0027 + 0.03
+        assert _estimate_run_cost(self._agent(), tokens) == pytest.approx(0.0477)
+
+    def test_renamed_alias_prices_as_flash(self):
+        """A vendor rename must not silently disable the estimate (2026-09-11)."""
+        tokens = {"input_tokens": 1_000_000}
+        for name in ("deepseek-flash", "deepseek-v4-flash", "deepseek-chat", "deepseek-reasoner"):
+            assert _estimate_run_cost(self._agent(model=name), tokens) == pytest.approx(0.15), name
+
+    def test_explicit_model_prices_when_the_agent_has_none(self):
+        # The failure path knows the run's model even if the agent never got one.
+        agent = self._agent(model="")
+        assert _estimate_run_cost(agent, {"input_tokens": 1_000_000},
+                                  model="deepseek-flash") == pytest.approx(0.15)
+
+    def test_unpriced_route_is_none_not_zero(self):
+        # An unpriced route must render NOTHING — never "≈ $0.0000" noise.
+        agent = self._agent(model="totally-unknown-model", provider=None, base_url=None)
+        assert _estimate_run_cost(agent, {"input_tokens": 1_000_000}) is None
+
+    def test_no_agent_or_no_tokens_is_none(self):
+        assert _estimate_run_cost(None, {}) is None
+        assert _estimate_run_cost(self._agent(), {}) is None
+
+    def test_pricing_failure_is_swallowed(self, monkeypatch):
+        """Cost is cosmetic: a pricing error must never fail the run."""
+        import agent.usage_pricing as pricing
+
+        def boom(*_args, **_kwargs):
+            raise RuntimeError("pricing provider down")
+
+        monkeypatch.setattr(pricing, "estimate_usage_cost", boom)
+        assert _estimate_run_cost(self._agent(), {"input_tokens": 1_000_000}) is None
+
+
+class TestRunStatsCost:
+    """The Run Statistics line carries the estimate in upstream's label format."""
+
+    def test_cost_appended(self):
+        section = _build_run_stats_section(
+            2.9, {"input_tokens": 10000, "cache_read_tokens": 4100, "output_tokens": 78}, None, 0.0123
+        )
+        assert "≈ $0.01" in section
+
+    def test_sub_cent_cost_never_renders_as_zero(self):
+        # agent/usage_pricing.format_cost_label owns the digits: a sub-cent run keeps
+        # 4 dp and a value that rounds to 0.0000 reads "$<0.0001", never "$0.00".
+        assert "≈ $0.0003" in _build_run_stats_section(2.9, {"input_tokens": 10000}, None, 0.0003)
+        assert "≈ $<0.0001" in _build_run_stats_section(2.9, {"input_tokens": 10000}, None, 0.00001)
+
+    def test_no_cost_renders_nothing(self):
+        for cost in (None, 0.0):
+            assert "≈" not in _build_run_stats_section(2.9, {"input_tokens": 10000}, None, cost)
+
+
+class TestBuildRunStatsSection:
+    def test_all_keys_emitted_including_zeroes(self):
+        tokens = {
+            "input_tokens": 100,
+            "output_tokens": 50,
+            "total_tokens": 150,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "reasoning_tokens": 0,
+        }
+        section = _build_run_stats_section(10.5, tokens)
+        assert "### Run Statistics" in section
+        assert "10.5s" in section
+        assert "150 tok" in section
+        assert "in:100" in section
+        assert "out:50" in section
+        assert "cache" not in section
+        assert "think" not in section
+
+    def test_cache_read_shown_when_nonzero(self):
+        tokens = {"input_tokens": 20000, "output_tokens": 100, "total_tokens": 20100,
+                  "cache_read_tokens": 5000}
+        section = _build_run_stats_section(2.0, tokens)
+        assert "5k=20% cache" in section
+
+    def test_reasoning_shown_when_nonzero(self):
+        tokens = {"input_tokens": 200, "output_tokens": 10000, "total_tokens": 10200,
+                  "reasoning_tokens": 1200}
+        section = _build_run_stats_section(2.0, tokens)
+        assert "1.2k=11% think" in section

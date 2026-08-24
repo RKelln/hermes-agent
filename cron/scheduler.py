@@ -2512,12 +2512,14 @@ def _build_run_stats_section(
     elapsed_seconds: float,
     tokens: dict[str, int],
     blocked_calls: Optional[dict[str, int]] = None,
+    cost_usd: Optional[float] = None,
 ) -> str:
     """Build a compact ``### Run Statistics`` line for cron output docs.
 
     Collapses redundant fields (input≈prompt, output≈completion) and omits
     zero-valued cache-write.  Cache-read and reasoning tokens appear inline
     as parenthetical annotations with their percentage of total in/out.
+    ``cost_usd`` is an ESTIMATE (never a bill) and is appended when available.
     """
     _in = tokens.get("input_tokens", 0)
     _out = tokens.get("output_tokens", 0)
@@ -2547,13 +2549,14 @@ def _build_run_stats_section(
     if blocked_calls:
         _blocked_parts = [f"{count} {name}" for name, count in sorted(blocked_calls.items())]
     _blocked_str = f" — blocked: {', '.join(_blocked_parts)}" if _blocked_parts else ""
+    _cost_str = _cost_label(cost_usd)
 
     return (
         f"### Run Statistics\n"
         f"{elapsed_seconds:.1f}s · {_human_tok(_total)} tok = "
         f"in:{_human_tok(_in_total)}{_cache_str}, "
         f"out:{_human_tok(_out_total)}{_reason_str}"
-        f"{_blocked_str}\n"
+        f"{_blocked_str}{_cost_str}\n"
     )
 
 
@@ -2568,13 +2571,91 @@ def _human_tok(n: int) -> str:
     return str(n)
 
 
+# ── Estimated cost (estimate only, never a bill) ──────────────────────
+# Upstream owns the rate card AND the estimator now, and cron reads it instead of
+# keeping a second copy:
+#   agent/usage_pricing.py::estimate_usage_cost prices a ROUTE (official-docs
+#   snapshot → the endpoint's /models metadata → models.dev, plus each provider
+#   profile's own reported cost), and agent/turn_usage.py accumulates the result
+#   per API call into ``agent.session_estimated_cost_usd`` — with delegate child
+#   spend folded in by tools/delegate_tool_results._rollup_children_cost.
+# The ~200-line DeepSeek schedule this replaces duplicated that snapshot (the SAME
+# alias group, the SAME off-peak rates), so a vendor rename or price cut had to be
+# fixed twice — and on 2026-09-11 only one of the copies was, which is why every
+# cron run stored ``estimated_cost_usd: null`` while its Run Statistics line still
+# rendered.
+#
+# KNOWN GAP, deliberately left upstream: the snapshot rates are OFF-PEAK. DeepSeek
+# doubles them Mon-Fri 01:00-04:00 and 06:00-10:00 UTC, and usage_pricing.py has no
+# peak window (only the comment on its deepseek row), so a run inside those hours
+# estimates at half its list price. The fix belongs in agent/usage_pricing.py,
+# where it also corrects the live per-call total and every cost label — not here.
+def _estimate_run_cost(agent, tokens: dict[str, int], *, model: Optional[str] = None) -> Optional[float]:
+    """Estimated USD for an agent run, or None when the route has no usable rates.
+
+    Prefers the agent's own running total: it is the same estimator the live cost
+    labels use, priced per API call and already inclusive of delegate children, so
+    cron cannot drift from what the session itself reported. Falls back to pricing
+    the run's token dict for a run whose agent never accumulated a total — a failure
+    before the first priced response, or a route that reports no amount.
+
+    Never raises. Cost is cosmetic; a pricing-provider hiccup must not turn a
+    completed run into a failed one.
+    """
+    total = getattr(agent, "session_estimated_cost_usd", None)
+    if isinstance(total, (int, float)) and total > 0:
+        return round(float(total), 6)
+    model = model or getattr(agent, "model", None)
+    if not model or not tokens:
+        return None
+    try:
+        from agent.usage_pricing import CanonicalUsage, estimate_usage_cost
+        usage = CanonicalUsage(
+            input_tokens=int(tokens.get("input_tokens") or 0),
+            output_tokens=int(tokens.get("output_tokens") or 0),
+            cache_read_tokens=int(tokens.get("cache_read_tokens") or 0),
+            cache_write_tokens=int(tokens.get("cache_write_tokens") or 0),
+            reasoning_tokens=int(tokens.get("reasoning_tokens") or 0),
+            request_count=max(1, int(getattr(agent, "session_api_calls", 1) or 1)),
+        )
+        result = estimate_usage_cost(
+            model, usage, provider=getattr(agent, "provider", None) or None,
+            base_url=getattr(agent, "base_url", None) or None,
+        )
+    except Exception as e:  # pricing is a display concern; never a failure mode
+        logger.info("cron cost: pricing failed for model %r (%s) — cost omitted", model, e)
+        return None
+    if result.amount_usd is None or result.amount_usd <= 0 or result.status == "unknown":
+        # Greppable trace: an unpriced route is how the estimate dies silently —
+        # a vendor rename under a keyed table (2026-09-11) or a route whose pricing
+        # source cannot be resolved. `grep 'cron cost:' agent.log` finds the next one.
+        logger.info("cron cost: no pricing for model %r (status=%s) — cost omitted", model, result.status)
+        return None
+    return round(float(result.amount_usd), 6)
+
+
+def _cost_label(cost_usd: Optional[float]) -> str:
+    """`` ≈ $0.0042`` for the Run Statistics line; empty when there is no cost.
+
+    Digits come from upstream's ``format_cost_label`` so cron and every other
+    surface round and abbreviate a cost the same way (4 dp below a cent, and
+    ``$<0.0001`` rather than a zero-looking ``$0.0000``). Its own leading ``~`` is
+    dropped because the line already marks the value as an estimate with ``≈``.
+    """
+    if not cost_usd:
+        return ""
+    from decimal import Decimal
+    from agent.usage_pricing import format_cost_label
+    return f" ≈ {format_cost_label(Decimal(str(cost_usd))).removeprefix('~')}"
+
 def run_job(
     job: dict, *, defer_agent_teardown: Optional[list] = None, extra_prompt: Optional[str] = None,
     cancel_event: Optional[_CancelEventLike] = None, execution_id: Optional[str] = None,
 ) -> tuple[bool, str, str, Optional[str], Optional[dict]]:
     """Execute a single cron job. Returns (success, full_output_doc, final_response, error, run_metadata).
-    ``run_metadata`` is the 5th element: a dict of run statistics (``duration_seconds`` + ``tokens``)
-    for agent runs, or None for script-only / short-circuit paths.
+    ``run_metadata`` is the 5th element: a dict of run statistics (``duration_seconds``, ``tokens``,
+    ``model`` and — when the route prices — ``estimated_cost_usd``) for agent runs, or None for
+    script-only / short-circuit paths.
     ``defer_agent_teardown``: if a list, the live agent is appended instead of torn down; the caller
     MUST call ``_teardown_cron_agent(agent)`` AFTER delivery (a torn-down async client can't
     deliver). ``extra_prompt``: per-fire context, never persisted.
@@ -2679,7 +2760,8 @@ def run_job(
         # because it touches the counters, not the message history. (See
         # t_28ff025e.)
 
-        _stats_section = _build_run_stats_section(_job_elapsed, _job_tokens, _blocked_calls)
+        _cost_usd = _estimate_run_cost(agent, _job_tokens, model=model)
+        _stats_section = _build_run_stats_section(_job_elapsed, _job_tokens, _blocked_calls, _cost_usd)
         # Text-file reads normalize newlines; count the same characters the
         # context_from reader sees so quoted markers can never become boundaries.
         framed_prompt = _normalize_newlines(prompt)
@@ -2700,6 +2782,8 @@ def run_job(
         _success_metadata: dict = {
             "duration_seconds": _job_elapsed,
             "tokens": _job_tokens,
+            "model": model or None,
+            "estimated_cost_usd": _cost_usd,
         }
         if _blocked_calls:
             _success_metadata["blocked_calls"] = _blocked_calls
@@ -2741,8 +2825,9 @@ def run_job(
                     _val = getattr(agent, _field, 0)
                     _fail_tokens[_field.replace("session_", "")] = int(_val) if _val else 0
         _fail_blocked = getattr(agent, "session_blocked_calls", None) or {}
+        _fail_cost = _estimate_run_cost(agent, _fail_tokens, model=model or None)
         _fail_stats = (
-            _build_run_stats_section(_fail_elapsed, _fail_tokens, _fail_blocked)
+            _build_run_stats_section(_fail_elapsed, _fail_tokens, _fail_blocked, _fail_cost)
             if _fail_elapsed is not None
             else ""
         )
