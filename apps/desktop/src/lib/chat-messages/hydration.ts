@@ -5,6 +5,7 @@ import { splitLeadingAttachmentRefs } from '@/components/assistant-ui/reference-
 import { extractImageRefs } from '@/lib/embedded-images'
 import { parseErrorSurface } from '@/lib/error-surface'
 import { dedupeGeneratedImageEchoesInParts } from '@/lib/generated-images'
+import { hasMemoryContextFence } from '@/lib/memory-context'
 import { isTodoToolName } from '@/lib/todos'
 import type { MessageReaction, SessionMessage } from '@/types/hermes'
 
@@ -614,6 +615,16 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     const liftedRefs = [...(fileRefExtraction?.refs ?? []), ...(imageRefExtraction?.refs ?? [])]
     const extractedAttachmentRefs = liftedRefs.length ? liftedRefs : undefined
 
+    // Since #71998 a plain-text turn keeps the typed prompt in `content` and the
+    // injected `<memory-context>` fence in the `api_content` sidecar, so the
+    // fence is nowhere in what this bubble paints. Carry the sidecar (only when
+    // it has a fence: it also holds per-turn notes nothing renders) so the
+    // memory note can find its block.
+    const apiContent =
+      displayRole === 'user' && typeof message.api_content === 'string' && hasMemoryContextFence(message.api_content)
+        ? message.api_content
+        : undefined
+
     const parts: ChatMessagePart[] = []
     const rowId = message.row_id ?? (typeof message.id === 'number' ? message.id : undefined)
     const sourceHasTools = Array.isArray(message.tool_calls) && message.tool_calls.length > 0
@@ -767,6 +778,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       ...(reactions.length ? { reactions } : {}),
       ...(message.role === 'assistant' && messageInterrupted(message.display_metadata) ? { interrupted: true } : {}),
       ...(extractedAttachmentRefs ? { attachmentRefs: extractedAttachmentRefs } : {}),
+      ...(apiContent ? { apiContent } : {}),
       ...contentRefused
     })
 

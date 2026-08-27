@@ -79,6 +79,10 @@ export type ChatMessage = {
   durationS?: number
   /** Composer attachment ref strings (`@file:...`, `@image:...`) sent with this user message. */
   attachmentRefs?: string[]
+  /** The row's `api_content` sidecar when it carries a `<memory-context>` fence
+   *  — the injected memory the model saw, which since #71998 is stored there
+   *  and not in `content`. Present only when there is a fence to render. */
+  apiContent?: string
   /** Durable backend `messages.id`. Absent until the row is persisted. */
   rowId?: number
   /** The send a stored prompt row holds (`display_metadata.submission_id`); its live copy's id is `user-<it>`. */

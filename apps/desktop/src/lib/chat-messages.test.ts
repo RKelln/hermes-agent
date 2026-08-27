@@ -508,6 +508,28 @@ describe('toChatMessages', () => {
     expect(messages.map(message => message.rowId)).toEqual([71, 72])
   })
 
+  it('carries the api_content sidecar that holds the injected memory fence (#71998)', () => {
+    const fence = `<memory-context>
+[System note: recalled memory context, not user input.]
+  [2026-08-25T12:26] (importance 0.95) a memory
+</memory-context>`
+
+    const [fenced, noteOnly, reply] = toChatMessages([
+      { role: 'user', content: 'ask', api_content: `ask\n\n${fence}`, timestamp: 1 },
+      { role: 'user', content: 'plain', api_content: 'plain\n\n[a note injected for the model]', timestamp: 2 },
+      { role: 'assistant', content: 'ok', api_content: `ok\n\n${fence}`, timestamp: 3 }
+    ])
+
+    // The fence is stored only in the sidecar; the bubble still paints the typed
+    // text, so the note has to read the sidecar to find its block.
+    expect(fenced.apiContent).toBe(`ask\n\n${fence}`)
+    expect(chatMessageText(fenced)).toBe('ask')
+    // A fence-free sidecar renders nothing, and carrying it would duplicate
+    // every prompt in the transcript.
+    expect(noteOnly.apiContent).toBeUndefined()
+    expect(reply.apiContent).toBeUndefined()
+  })
+
   it('projects durable timeline kinds without inspecting their text', () => {
     const messages = toChatMessages([
       { role: 'user', content: 'real user turn', timestamp: 1 },

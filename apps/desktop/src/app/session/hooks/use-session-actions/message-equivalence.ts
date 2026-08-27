@@ -40,6 +40,8 @@ const COMPARED_FIELDS = [
   // Safety-refused display block — drives the greyed notice, so attaching or
   // changing it (resume replay) must repaint, like errorSurface.
   'contentRefused',
+  // Injected-memory sidecar — decides whether the memory note renders.
+  'apiContent',
   'hidden',
   'branchGroupId',
   'interim',
@@ -171,10 +173,10 @@ const FLAG_FIELDS = ['interim', 'queuedTurnStarted', 'continued'] as const
 const flagsDiffer = (a: ChatMessage, b: ChatMessage) =>
   FLAG_FIELDS.some(field => (a[field] ?? false) !== (b[field] ?? false))
 
-// Structured display descriptors — the error card (errorSurface) and the
-// safety-refused notice (contentRefused) each arrive as a fresh object per
-// resume/replay, so identity comparison would repaint forever; both need a
-// structural compare of their rendered fields. Kept out of the host comparator
+// Render-affecting sidecars that arrive fresh per resume/replay, so identity
+// comparison would repaint forever and only a structural compare is stable:
+// the error card (errorSurface), the safety-refused notice (contentRefused) and
+// the api_content sidecar the memory note reads. Kept out of the host comparator
 // so its branch count stays within the ratchet.
 const displayDescriptorsDiffer = (a: ChatMessage, b: ChatMessage) =>
   (a.errorSurface?.layer ?? null) !== (b.errorSurface?.layer ?? null) ||
@@ -182,7 +184,11 @@ const displayDescriptorsDiffer = (a: ChatMessage, b: ChatMessage) =>
   (a.errorSurface?.retryable ?? null) !== (b.errorSurface?.retryable ?? null) ||
   // Safety-refused block: compare presence and notice.
   Boolean(a.contentRefused) !== Boolean(b.contentRefused) ||
-  (a.contentRefused?.notice ?? null) !== (b.contentRefused?.notice ?? null)
+  (a.contentRefused?.notice ?? null) !== (b.contentRefused?.notice ?? null) ||
+  // The api_content sidecar decides whether the memory note renders, and it
+  // arrives on a re-hydrated row the live copy has none of — a changed sidecar
+  // must repaint even though the bubble text is identical.
+  (a.apiContent ?? null) !== (b.apiContent ?? null)
 
 export function chatMessagesEquivalent(a: ChatMessage, b: ChatMessage): boolean {
   if (

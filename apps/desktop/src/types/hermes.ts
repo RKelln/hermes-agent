@@ -699,6 +699,14 @@ export interface SessionMessage {
   content: unknown
   /** Backend-projected user-visible content when a physical row also carries internal model scaffolding. */
   display_content?: unknown
+  /**
+   * The API-bound form of a user row: `content` plus whatever context was
+   * injected for the model but never typed — the `<memory-context>` fence, a
+   * per-turn note (#71998). Sent on every stored row (`_WIRE_ROW_KEYS`), null
+   * when nothing was injected, and absent entirely before that split (and on
+   * list-content turns, where the injection rides the content parts instead).
+   */
+  api_content?: null | string
   /** Sanitized, profile-authorized public commentary supplied by the history backend. Never recover this from raw replay. */
   display_commentary?: string[]
   /** Display-only reasoning after removing exact public commentary; stored reasoning remains unmodified. */
