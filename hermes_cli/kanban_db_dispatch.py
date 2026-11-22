@@ -2799,6 +2799,14 @@ def _default_spawn(task: Task, workspace: str, *, board: Optional[str] = None) -
     # `No module named 'hermes_cli'` (#112729). Pinned last, after every other env decision.
     from cron.scheduler_worker_env import pin_hermes_tree_on_pythonpath
     env = pin_hermes_tree_on_pythonpath(env, Path(project_root_str()))
+    # The worker's cwd is its workspace, and `python -m` puts cwd ahead of this pinned tree on
+    # sys.path. For a worktree workspace the worker therefore imports Hermes from the task's
+    # checkout, whose dependency environment was never committed, and it exits at boot with
+    # "no dependency environment is committed for this install". Name the installed tree
+    # explicitly so `hermes_bootstrap` boots dependencies from it; the worktree stays the
+    # worker's working directory, which is all it needs to be. setdefault: a steward-provided
+    # value (Nix, sealed installs) wins.
+    env.setdefault("HERMES_INSTALL_ROOT", str(Path(project_root_str()).resolve()))
     # A worker spawned by a managed systemd gateway must leave the gateway's
     # cgroup before startup; otherwise restarting the service kills the worker
     # that is performing the handoff.

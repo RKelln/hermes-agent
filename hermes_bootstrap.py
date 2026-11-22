@@ -479,7 +479,14 @@ install_never_free_environ()
 # Every entry point imports this module before its dependency graph.
 from pathlib import Path
 
-_root = Path(__file__).resolve().parent
+# A worker runs with cwd set to its task workspace, and ``python -m`` puts cwd first on
+# ``sys.path``. When that workspace is a git worktree of this checkout, this module is imported
+# from the worktree, so ``Path(__file__)`` names the task's tree — which has no committed
+# dependency environment — and every worktree worker dies at boot in ``activate_dependencies``.
+# ``HERMES_INSTALL_ROOT`` names the tree Hermes is actually installed in (``pm.paths.install_root``
+# already prefers it); ``hermes_cli.kanban_db_dispatch`` sets it for worker children. Stdlib only:
+# this line runs before the dependency graph.
+_root = Path(os.environ.get("HERMES_INSTALL_ROOT") or Path(__file__).resolve().parent)
 try:
     os.getcwd()
 except FileNotFoundError:

@@ -47,6 +47,52 @@ def _fresh_import():
     return hermes_bootstrap
 
 
+class TestInstallRootPreference:
+    """Dependencies belong to the installed tree, not to the task's checkout.
+
+    A kanban worker runs with cwd set to its workspace. When that workspace is a git
+    worktree of this checkout, ``python -m`` puts cwd first on sys.path, so this module is
+    imported from the worktree and ``Path(__file__)`` names a tree whose dependency
+    environment was never committed -- every such worker died at boot with
+    "no dependency environment is committed for this install". HERMES_INSTALL_ROOT names
+    the tree Hermes is installed in, and the dispatcher sets it for worker children.
+
+    Run in a subprocess: ``_root`` is computed at module import, so the only honest test is
+    a fresh interpreter, and importing the module in-process does real-home file I/O.
+    """
+
+    @staticmethod
+    def _root_seen_by_a_fresh_interpreter(env_value, tmp_path):
+        repo = Path(__file__).resolve().parent.parent
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(repo)
+        env["HERMES_HOME"] = str(tmp_path / "home")
+        env.pop("HERMES_INSTALL_ROOT", None)
+        if env_value is not None:
+            env["HERMES_INSTALL_ROOT"] = env_value
+        proc = subprocess.run(
+            [sys.executable, "-c", "import hermes_bootstrap as b; print(b._root)"],
+            cwd=str(repo), env=env, capture_output=True, text=True, timeout=120, check=False,
+        )
+        assert proc.returncode == 0, proc.stderr[-2000:]
+        return Path(proc.stdout.strip())
+
+    def test_root_honours_install_root(self, tmp_path):
+        installed = tmp_path / "installed-tree"
+        installed.mkdir()
+        assert self._root_seen_by_a_fresh_interpreter(str(installed), tmp_path) == installed
+
+    def test_root_falls_back_to_the_executing_tree(self, tmp_path):
+        repo = Path(__file__).resolve().parent.parent
+        assert self._root_seen_by_a_fresh_interpreter(None, tmp_path) == repo
+
+    def test_empty_install_root_means_unset(self, tmp_path):
+        # "" is falsy: it must not become Path("") (the cwd), which would point activation
+        # at whatever directory the worker happens to be running in.
+        repo = Path(__file__).resolve().parent.parent
+        assert self._root_seen_by_a_fresh_interpreter("", tmp_path) == repo
+
+
 class TestWindowsBehavior:
     """Windows: the bootstrap does its job."""
 
