@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- fork patch: the review-lane toolset default is data added to this defaults table; splitting the module is upstream's refactor and would churn every upstream edit to it.
 """Default configuration data for Hermes Agent: DEFAULT_CONFIG and OPTIONAL_ENV_VARS.
 
 Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing
@@ -18,6 +19,11 @@ LEGACY_SANDBOX_IMAGE = LEGACY_SANDBOX_IMAGES[0]
 # Vercel Sandbox managed image (Vercel deprecated its `runtime` presets in Aug 2026).
 DEFAULT_VERCEL_IMAGE = "vercel/sandbox/universal:latest"
 LEGACY_VERCEL_RUNTIME = "node24"  # the seeded pre-49 default, never a user choice
+#: Toolsets a review-lane run gets instead of the assignee profile's own. The reviewer stays on the
+#: ASSIGNEE profile on purpose: a separate `reviewer` profile carries its own cloned config and
+#: model pin, which then silently rots behind model changes. Only the tool surface narrows.
+#: An explicit empty list opts out and keeps the assignee profile's toolsets.
+DEFAULT_REVIEW_TOOLSETS = ["file", "skills", "terminal", "todo", "web"]
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "model": "",
@@ -1839,6 +1845,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Auto-claim tasks in the review column and spawn the assigned profile with the bundled
         # sdlc-review skill. Disable where every review is done manually from the dashboard.
         "review_dispatch": True,
+        # Toolsets a review-lane run gets instead of the assignee profile's own. The reviewer keeps
+        # the assignee profile (and so its model) so it never drifts behind model changes; only the
+        # tool surface narrows. Explicit empty list = the profile's own toolsets.
+        "review_toolsets": list(DEFAULT_REVIEW_TOOLSETS),
         # Seconds between dispatcher ticks. Lower = snappier pickup; higher = less SQL pressure.
         "dispatch_interval_seconds": 60,
         # Auto-block after this many consecutive non-success attempts (spawn_failed, timed_out,
