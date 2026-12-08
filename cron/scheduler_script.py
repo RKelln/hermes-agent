@@ -358,15 +358,24 @@ def _resolve_script_path(script_path: str) -> tuple[Optional[Path], Optional[str
         # RuntimeError: unexpandable ``~`` (no resolvable HOME).
         return None, f"Blocked: script path is not a valid filesystem path: {script_path!r}"
     path = raw.resolve() if raw.is_absolute() else (scripts_dir / raw).resolve()
+    if not raw.is_absolute() and raw.parts and raw.parts[0] == "skills":
+        # Skill-scripts allowlist syntax: skills/<cat>/<skill>/scripts/x.py resolves against
+        # HERMES_HOME, not the scripts dir.
+        path = (_sched._get_hermes_home() / raw).resolve()
 
-    # Traversal / absolute-path / symlink escape guard — MUST stay inside HERMES_HOME/scripts/.
+    # Traversal / absolute-path / symlink escape guard — MUST stay inside HERMES_HOME/scripts/,
+    # or inside a skill's scripts/ dir (the explicit skill-scripts allowlist). Symlinks are
+    # resolved, so a link inside a skill pointing outside HERMES_HOME fails containment too.
     try:
         path.relative_to(scripts_dir_resolved)
     except ValueError:
-        return None, (
-            f"Blocked: script path resolves outside the scripts directory "
-            f"({scripts_dir_resolved}): {script_path!r}"
-        )
+        from utils.path_safety import skill_scripts_relpath
+
+        if skill_scripts_relpath(path, _sched._get_hermes_home()) is None:
+            return None, (
+                f"Blocked: script path resolves outside the scripts directory "
+                f"({scripts_dir_resolved}): {script_path!r}"
+            )
     if not path.exists():
         # Scripts resolve against THIS profile's scripts/ dir by design (profiles never share files),
         # which is the usual reason a copied job cannot find a script that exists elsewhere (#94821).
