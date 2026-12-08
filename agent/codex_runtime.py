@@ -761,8 +761,16 @@ def _finish_codex_turn(agent, turn, messages: list[dict[str, Any]], *, original_
         _call_guarded(getattr(agent, "_sync_external_memory_for_turn", None), "external memory sync raised", kwargs=dict(
             original_user_message=original_user_message, final_response=final_response, interrupted=False, messages=messages,
         ))
-    # Background review fork: only when a trigger tripped AND a real final response exists.
-    if turn.final_text and not turn.interrupted and (should_review_memory or should_review_skills):
+    # Background review fork: only when a trigger tripped, a real final response exists, and this
+    # agent may fork one at all. ``background_review_enabled`` is the gate the chat_completions
+    # path already applies through ``build_review_signals`` (skip_background_review: cron and
+    # managed workers; delegate children; auxiliary.background_review.enabled) — without it a
+    # cron Codex turn forks a ~30K-token review nobody asked for.
+    from agent.review_signals import background_review_enabled
+
+    if (turn.final_text and not turn.interrupted
+            and (should_review_memory or should_review_skills)
+            and background_review_enabled(agent)):
         _call_guarded(getattr(agent, "_spawn_background_review", None), "background review spawn raised", kwargs=dict(
             messages_snapshot=list(messages), review_memory=should_review_memory, review_skills=should_review_skills,
         ))
