@@ -55,6 +55,9 @@ export interface VoiceAckGateOptions {
   activeTool: () => null | string
   /** The model already produced reply text this turn. */
   hasReplyText: () => boolean
+  /** Whether hold lines are spoken at all (`voice.spoken_ack`): read at each `arm`, so turning the
+   *  setting off stops the next turn's acknowledgement and progress lines. Absent/true = on. */
+  holdLinesEnabled?: () => boolean
   onPhase?: (phase: VoiceAckPhase) => void
   /** Speak the line; resolves when it finished (or was cut), rejects when it failed. */
   speak: (kind: VoiceAckKind) => Promise<unknown>
@@ -84,6 +87,7 @@ export interface VoiceAckGate {
 export function createVoiceAckGate({
   activeTool,
   hasReplyText,
+  holdLinesEnabled,
   onPhase,
   speak,
   speakProgress,
@@ -227,10 +231,12 @@ export function createVoiceAckGate({
       lastTool = null
       lastLine = null
       lastProgressAt = 0
-      silent = quiet
-      setPhase(quiet ? 'skipped' : 'armed')
+      // `voice.spoken_ack: false` silences the whole turn's hold lines too, without touching the
+      // "call cannot speak" case (`quiet`): either one leaves the gate skipped with no timer.
+      silent = quiet || holdLinesEnabled?.() === false
+      setPhase(silent ? 'skipped' : 'armed')
 
-      if (!quiet) {
+      if (!silent) {
         timer = window.setTimeout(check, VOICE_ACK_POLL_MS)
       }
     },

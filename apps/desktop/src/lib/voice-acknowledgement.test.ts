@@ -203,3 +203,71 @@ describe('voice acknowledgement', () => {
     ).toEqual(['web', 'web', 'code', 'code', 'code', 'default', 'default'])
   })
 })
+
+describe('voice acknowledgement — voice.spoken_ack', () => {
+  let tool: null | string
+  let replyText: boolean
+  let holdLines: boolean
+  let speak: ReturnType<typeof vi.fn<(kind: VoiceAckKind) => Promise<unknown>>>
+  let speakProgress: ReturnType<typeof vi.fn<(kind: VoiceProgressKind, later: boolean) => Promise<unknown>>>
+  let speakSteer: ReturnType<typeof vi.fn<() => Promise<unknown>>>
+
+  function gate() {
+    return createVoiceAckGate({
+      activeTool: () => tool,
+      hasReplyText: () => replyText,
+      holdLinesEnabled: () => holdLines,
+      speak,
+      speakProgress,
+      speakSteer
+    })
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    tool = null
+    replyText = false
+    holdLines = true
+    speak = vi.fn(async (_kind: VoiceAckKind) => true)
+    speakProgress = vi.fn(async (_kind: VoiceProgressKind, _later: boolean) => true)
+    speakSteer = vi.fn(async () => true)
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('says nothing at all — ack, progress or steer — when the setting is off', async () => {
+    holdLines = false
+    const ack = gate()
+    ack.arm()
+    tool = 'web_search'
+    await vi.advanceTimersByTimeAsync(VOICE_ACK_DELAY_MS * 3)
+
+    expect(speak).not.toHaveBeenCalled()
+    expect(ack.phase()).toBe('skipped')
+
+    await vi.advanceTimersByTimeAsync(VOICE_PROGRESS_TOOL_MS + VOICE_PROGRESS_EVERY_MS)
+    expect(speakProgress).not.toHaveBeenCalled()
+
+    ack.steered()
+    await vi.advanceTimersByTimeAsync(VOICE_PROGRESS_QUIET_MS * 2)
+    expect(speakSteer).not.toHaveBeenCalled()
+    expect(speakProgress).not.toHaveBeenCalled()
+  })
+
+  it('the setting is read fresh at each arm: turning it off stops the next turn', async () => {
+    const ack = gate()
+    ack.arm()
+    tool = 'terminal'
+    await vi.advanceTimersByTimeAsync(200)
+    expect(speak).toHaveBeenCalledExactlyOnceWith('code')
+
+    ack.reset()
+    holdLines = false
+    ack.arm()
+    await vi.advanceTimersByTimeAsync(VOICE_ACK_DELAY_MS * 2)
+    expect(speak).toHaveBeenCalledOnce()
+    expect(ack.phase()).toBe('skipped')
+  })
+})

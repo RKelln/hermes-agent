@@ -77,6 +77,7 @@ const CONFIG_SUBPAGE_DEFINITIONS: Record<string, ConfigSubpageDefinition[]> = {
         'voice.greeting',
         'voice.instructions',
         'voice.concise_responses',
+        'voice.spoken_ack',
         'voice.max_recording_seconds',
         'voice.client_direct'
       ],

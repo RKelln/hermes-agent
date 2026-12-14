@@ -103,6 +103,10 @@ VOICE_DEFAULTS = {
     "beep_enabled": True,  # record start/stop beeps in CLI voice mode
     "beep_volume": 0.3,  # beep amplitude multiplier, 0.0-1.0
     "thinking_sound": True,  # ambient bubble sound while the agent works (volume = beep_volume)
+    # Desktop chained Voice Chat: speak a short hold line ("One moment.", "Working on it.", and the
+    # long-tool progress lines) when the model has not started replying yet. False = Hermes stays
+    # silent until it has an actual answer (silently waiting through tool work).
+    "spoken_ack": True,
     "silence_threshold": 200,  # RMS below this = silence (0-32767)
     "silence_duration": 3.0,  # seconds of silence before auto-stop
     "barge_in": True,  # interrupt the agent / stop TTS when the user starts talking

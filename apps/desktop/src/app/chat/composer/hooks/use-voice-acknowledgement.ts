@@ -13,6 +13,8 @@ interface VoiceAcknowledgementOptions {
   activeTool: () => null | string
   copy: () => Record<VoiceAckKind, string>
   hasReplyText: () => boolean
+  /** Whether hold lines are spoken at all (`voice.spoken_ack`); read at each `arm`. */
+  holdLinesEnabled?: () => boolean
   /** The progress lines said while a long tool runs, by kind: its first line and the one that
    *  follows it, so the same words are never said twice in a row. */
   progressCopy: () => Record<VoiceProgressKind, readonly [string, string]>
@@ -41,6 +43,7 @@ export function useVoiceAcknowledgement(options: VoiceAcknowledgementOptions): V
     const gate = createVoiceAckGate({
       activeTool: () => optionsRef.current.activeTool(),
       hasReplyText: () => optionsRef.current.hasReplyText(),
+      holdLinesEnabled: () => optionsRef.current.holdLinesEnabled?.() ?? true,
       onPhase: phase => $phase.set(phase),
       speak: kind => optionsRef.current.speak(optionsRef.current.copy()[kind]),
       speakProgress: (kind, later) => optionsRef.current.speak(optionsRef.current.progressCopy()[kind][later ? 1 : 0]),

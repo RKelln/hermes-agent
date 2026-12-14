@@ -26,7 +26,7 @@ import { createVoiceTurnClock, type VoiceTurnClock } from '@/lib/voice-timing'
 import { isTtsEcho, MIN_FRAGMENT_LENGTH_FOR_ECHO } from '@/lib/voice-tts-echo'
 import { notify, notifyError } from '@/store/notifications'
 import { $voicePlayback } from '@/store/voice-playback'
-import { $bargeInEnabled, $bargeInThresholdMultiplier, $voiceSilenceMs } from '@/store/voice-prefs'
+import { $bargeInEnabled, $bargeInThresholdMultiplier, $spokenAckEnabled, $voiceSilenceMs } from '@/store/voice-prefs'
 import type { VoicePrompts } from '@/store/voice-prompts'
 
 import { useComposerScope } from '../scope'
@@ -358,6 +358,8 @@ export function useVoiceConversation({
     progressCopy,
     steerCopy: () => voiceCopy.ackSteer,
     hasReplyText: () => responseIdRef.current !== null || pendingResponse() !== null,
+    // `voice.spoken_ack: false`: no "One moment." / progress lines are spoken this turn.
+    holdLinesEnabled: () => $spokenAckEnabled.get(),
     speak: text => speakVoiceAck(text, ownerRef.current, ackLines(), timing, beginSpokenLine?.() ?? null)
   })
 
@@ -1470,7 +1472,10 @@ export function useVoiceConversation({
     stopPendingRef.current = false
     listener.probeStreaming(owner)
     whenCallCannotSpeak(conversationRef)
-    void warmVoiceAcks([voiceCopy.ackCode, voiceCopy.ackDefault, voiceCopy.ackWeb], ownerRef.current, { fresh: true })
+    // Pre-synthesis is only worth its TTS calls when hold lines can actually be spoken.
+    if ($spokenAckEnabled.get()) {
+      void warmVoiceAcks([voiceCopy.ackCode, voiceCopy.ackDefault, voiceCopy.ackWeb], ownerRef.current, { fresh: true })
+    }
 
     pendingStartRef.current = true
     await startListening()

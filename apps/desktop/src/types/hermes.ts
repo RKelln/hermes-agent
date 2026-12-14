@@ -600,6 +600,7 @@ export interface HermesConfig {
     auto_tts?: boolean
     stop_phrases?: unknown
     thinking_sound?: unknown
+    spoken_ack?: unknown
     barge_in?: unknown
     barge_in_threshold_multiplier?: unknown
     silence_duration?: unknown

@@ -236,6 +236,18 @@ export function applyThinkingSoundFromConfig(
   $thinkingSoundEnabled.set(config?.voice?.thinking_sound !== false)
 }
 
+// `voice.spoken_ack` — Desktop chained Voice Chat's short hold lines ("One moment.",
+// "Working on it.", long-tool progress): default on, matching the backend default. Off keeps
+// Hermes silent until the reply itself is ready.
+export const $spokenAckEnabled = atom<boolean>(true)
+
+/** Seed the spoken-ack gate from a loaded config payload. */
+export function applySpokenAckFromConfig(
+  config: { voice?: { spoken_ack?: unknown } | null } | null | undefined
+) {
+  $spokenAckEnabled.set(config?.voice?.spoken_ack !== false)
+}
+
 /** Persist even an unchanged value, so migrating false is also one-time. */
 export async function setAutoSpeakReplies(enabled: boolean): Promise<void> {
   storeAutoSpeak(enabled, false)
